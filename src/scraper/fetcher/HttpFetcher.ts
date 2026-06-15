@@ -299,7 +299,6 @@ export class HttpFetcher implements ContentFetcher {
         // Detect Cloudflare challenges
         if (status === 403) {
           const cfMitigated = axiosError.response?.headers?.["cf-mitigated"];
-          const server = axiosError.response?.headers?.server;
           let responseBody = "";
 
           // Safely convert response data to string
@@ -317,10 +316,15 @@ export class HttpFetcher implements ContentFetcher {
             }
           }
 
-          // Check for various Cloudflare challenge indicators
+          // Only treat a 403 as a Cloudflare challenge on an explicit challenge
+          // signal: the `cf-mitigated: challenge` header or a known interstitial
+          // challenge body. A bare `server: cloudflare` is NOT sufficient — most
+          // Cloudflare-fronted sites (e.g. Read the Docs) emit `server: cloudflare`
+          // on every response, so keying off it forces a needless browser fallback
+          // for any plain 403 (rate-limit, hotlink/region block), which then hangs
+          // on Playwright's networkidle wait or fails outright on non-HTML URLs.
           const isCloudflareChallenge =
             cfMitigated === "challenge" ||
-            server === "cloudflare" ||
             responseBody.includes("Enable JavaScript and cookies to continue") ||
             responseBody.includes("Just a moment...") ||
             responseBody.includes("cf_chl_opt");

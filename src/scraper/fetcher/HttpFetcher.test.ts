@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CancellationError } from "../../pipeline/errors";
 import { DEFAULT_CONFIG } from "../../utils/config";
-import { RedirectError, ScraperError, TlsCertificateError } from "../../utils/errors";
+import {
+  ChallengeError,
+  RedirectError,
+  ScraperError,
+  TlsCertificateError,
+} from "../../utils/errors";
 
 vi.mock("axios");
 
@@ -340,6 +345,57 @@ describe("HttpFetcher", () => {
       ).rejects.toBeInstanceOf(TlsCertificateError);
 
       expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Cloudflare challenge detection", () => {
+    it("should throw ChallengeError on a 403 with cf-mitigated: challenge", async () => {
+      const fetcher = createFetcher();
+      mockedAxios.get.mockRejectedValue({
+        response: { status: 403, headers: { "cf-mitigated": "challenge" }, data: "" },
+      });
+
+      await expect(
+        fetcher.fetch("https://example.com", { maxRetries: 2, retryDelay: 1 }),
+      ).rejects.toBeInstanceOf(ChallengeError);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("should throw ChallengeError on a 403 with an interstitial challenge body", async () => {
+      const fetcher = createFetcher();
+      mockedAxios.get.mockRejectedValue({
+        response: {
+          status: 403,
+          headers: { server: "cloudflare" },
+          data: "<html><head><title>Just a moment...</title></head></html>",
+        },
+      });
+
+      await expect(
+        fetcher.fetch("https://example.com", { maxRetries: 2, retryDelay: 1 }),
+      ).rejects.toBeInstanceOf(ChallengeError);
+    });
+
+    it("should NOT treat a bare 403 from a cloudflare-fronted origin as a challenge", async () => {
+      const fetcher = createFetcher();
+      // server: cloudflare with no challenge header or interstitial body — a plain
+      // 403 (e.g. rate-limit) that must fail fast over HTTP, not escalate to the
+      // browser fetcher.
+      mockedAxios.get.mockRejectedValue({
+        response: {
+          status: 403,
+          headers: { server: "cloudflare" },
+          data: "Forbidden",
+        },
+      });
+
+      const error = await fetcher
+        .fetch("https://example.com", { maxRetries: 2, retryDelay: 1 })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ScraperError);
+      expect(error).not.toBeInstanceOf(ChallengeError);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1); // No retries, no fallback
     });
   });
 
